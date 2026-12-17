@@ -56,6 +56,42 @@ describe("reconcileReceiptReadings", () => {
     assert.deepEqual(reconcileReceiptReadings(original, [recovered, differentPrices]).items, []);
   });
 
+  it("acepta montos repetidos por dos pasadas aunque una no haya leído la cantidad", () => {
+    const original = parseReceiptText("1 Tabla del asador 26.900");
+    const first = parseReceiptText(
+      "2 Mojitos frutales 15.000\n1 Kunstmann Torobayo 500c 5.700\n1 Tabla del asador 26.900\nSubtotal 47.600",
+    );
+    const second = parseReceiptText(
+      "2 Mojitos frutales 15.000\n] Kunstmann Torobayo 500c 5.700\n1 Tabla del asador 26.900\nSubtotal 47.600",
+    );
+    const misreadQuantity = parseReceiptText(
+      "aci 12 Mojitos frutales 15.000\n1 Kunstmann Torobayo 500c 5.700\n1 Tabla del asador 26.900\nSubtotal 47.600",
+    );
+
+    const conflictingQuantity = parseReceiptText(
+      "3 Mojitos frutales 15.000\n1 Kunstmann Torobayo 500c 5.700\n1 Tabla del asador 26.900\nSubtotal 47.600",
+    );
+
+    assert.equal(reconcileReceiptReadings(original, [first, misreadQuantity, second]), first);
+    assert.equal(reconcileReceiptReadings(original, [misreadQuantity, first]), first);
+    assert.deepEqual(
+      reconcileReceiptReadings(original, [first, conflictingQuantity]).items.map(({ total }) => total),
+      [26900],
+    );
+  });
+
+  it("acepta una lectura completa que cuadra con el subtotal de la mayoría", () => {
+    const original = parseReceiptText("1 Tabla del asador 26.900");
+    const complete = parseReceiptText(
+      "2 Mojitos frutales 15.000\n1 Kunstmann Torobayo 500c 5.700\n1 Tabla del asador 26.900\nSubtotal 47.600",
+    );
+    const partial = parseReceiptText("1 Kunstmann Torobayo 500c 5.700\n1 Tabla del asador 26.900\nSubtotal 47.600");
+    const misreadSubtotal = parseReceiptText("1 Tabla del asador 26.900\nSubtotal 47.500");
+
+    assert.equal(reconcileReceiptReadings(original, [misreadSubtotal, complete, partial]), complete);
+    assert.equal(reconcileReceiptReadings(original, [misreadSubtotal, complete]), original);
+  });
+
   it("corrige dos importes leídos por separado si cuadran con el subtotal", () => {
     const original = parseReceiptText(`
       2 SCHOP AUSTRAL CALAF $49.380

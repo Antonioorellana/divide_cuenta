@@ -4,6 +4,7 @@ import {
   selectReconciledReading,
 } from "../domain/receipt-reconciliation";
 import type { ReceiptDraft } from "../domain/receipt-reconciliation";
+import { estimateLineSlopes, straightenLines } from "./receipt-deskew";
 import { detectReceiptPaper, type PaperRegion } from "./receipt-paper";
 
 const MAX_OCR_DIMENSION = 2400;
@@ -22,10 +23,107 @@ const FOCUSED_OCR_DIMENSION = 2200;
 const FOCUSED_CHARACTER_SCALE = 1.5;
 const QUANTITY_BEHIND_NOISE = /^(?:[\p{L}]{1,2}[.:!]?\s+){1,3}[1-9]\d?\s+\p{L}/u;
 
+const STRAIGHTEN_SAMPLE_DIMENSION = 1000;
+const MAX_STRAIGHTENED_DIMENSION = 2800;
+
 export type OcrProgress = {
   progress: number;
   status: string;
 };
+
+/** Foto lista para dibujar, ya sea la original o una copia enderezada. */
+type ReceiptPhoto = {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+  release: () => void;
+};
+
+/**
+ * Dibuja una copia reducida de la foto y devuelve sus píxeles.
+ *
+ * @param image Foto que se quiere medir.
+ * @param dimension Lado mayor de la muestra.
+ * @returns Píxeles RGBA o `null` si el navegador no permite leerlos.
+ */
+function samplePhoto(image: ReceiptPhoto, dimension: number): ImageData | null {
+  const scale = Math.min(1, dimension / Math.max(image.width, image.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
+  try {
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image.source, 0, 0, canvas.width, canvas.height);
+    return context.getImageData(0, 0, canvas.width, canvas.height);
+  } catch {
+    return null;
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
+
+/**
+ * Endereza las líneas de una boleta inclinada o curvada antes de leerla.
+ * Tesseract une el nombre de una fila con el precio de la vecina cuando las
+ * líneas no están horizontales. Si no se distingue el papel o las líneas ya
+ * están derechas, devuelve la foto sin cambios.
+ *
+ * @param image Foto decodificada.
+ * @returns Foto enderezada o la original.
+ */
+function straightenPhoto(image: HTMLImageElement): ReceiptPhoto {
+  const original: ReceiptPhoto = {
+    source: image,
+    width: image.naturalWidth,
+    height: image.naturalHeight,
+    release: () => {},
+  };
+
+  const paperSample = samplePhoto(original, PAPER_SAMPLE_DIMENSION);
+  const paper = paperSample && detectReceiptPaper(paperSample);
+  const sample = paper && samplePhoto(original, STRAIGHTEN_SAMPLE_DIMENSION);
+  if (!paper || !sample) return original;
+
+  const gray = new Uint8Array(sample.width * sample.height);
+  for (let index = 0; index < gray.length; index += 1) {
+    gray[index] = sample.data[index * 4] * 0.299 +
+      sample.data[index * 4 + 1] * 0.587 +
+      sample.data[index * 4 + 2] * 0.114;
+  }
+  const slopes = estimateLineSlopes({ data: gray, width: sample.width, height: sample.height }, paper);
+  if (slopes.length === 0) return original;
+
+  const scale = Math.min(1, MAX_STRAIGHTENED_DIMENSION / Math.max(original.width, original.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(original.width * scale));
+  canvas.height = Math.max(1, Math.round(original.height * scale));
+  try {
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return original;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+    pixels.data.set(straightenLines(pixels, slopes));
+    context.putImageData(pixels, 0, 0);
+    return {
+      source: canvas,
+      width: canvas.width,
+      height: canvas.height,
+      release: () => {
+        canvas.width = 1;
+        canvas.height = 1;
+      },
+    };
+  } catch {
+    // Sin memoria para la copia, la lectura sigue con la foto original.
+    canvas.width = 1;
+    canvas.height = 1;
+    return original;
+  }
+}
 
 function loadImage(file: File): Promise<HTMLImageElement> {
   const imageUrl = URL.createObjectURL(file);
@@ -70,15 +168,15 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
  * @returns Canvas listo para lectura o `null` si no hay contexto 2D.
  */
 function drawReceiptImage(
-  image: HTMLImageElement,
+  image: ReceiptPhoto,
   allowUpscale: boolean,
   horizontalScale = 1,
   paper?: PaperRegion,
 ) {
-  const sourceX = (paper?.left ?? 0) * image.naturalWidth;
-  const sourceY = (paper?.top ?? 0) * image.naturalHeight;
-  const sourceWidth = (paper?.right ?? 1) * image.naturalWidth - sourceX;
-  const sourceHeight = (paper?.bottom ?? 1) * image.naturalHeight - sourceY;
+  const sourceX = (paper?.left ?? 0) * image.width;
+  const sourceY = (paper?.top ?? 0) * image.height;
+  const sourceWidth = (paper?.right ?? 1) * image.width - sourceX;
+  const sourceHeight = (paper?.bottom ?? 1) * image.height - sourceY;
   const longestSide = Math.max(sourceWidth, sourceHeight);
   const targetDimension = paper ? FOCUSED_OCR_DIMENSION :
     horizontalScale > 1 ? WIDE_OCR_DIMENSION : MIN_OCR_DIMENSION;
@@ -102,7 +200,7 @@ function drawReceiptImage(
 
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
+  context.drawImage(image.source, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
   return { canvas, context };
 }
 
@@ -141,17 +239,17 @@ function maskReceiptBackground(
  * @param image Fotografía decodificada.
  * @returns Papel detectado o `null` para continuar con la foto completa.
  */
-function findReceiptPaper(image: HTMLImageElement): PaperRegion | null {
-  const scale = Math.min(1, PAPER_SAMPLE_DIMENSION / Math.max(image.naturalWidth, image.naturalHeight));
+function findReceiptPaper(image: ReceiptPhoto): PaperRegion | null {
+  const scale = Math.min(1, PAPER_SAMPLE_DIMENSION / Math.max(image.width, image.height));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  canvas.width = Math.max(1, Math.round(image.width * scale));
+  canvas.height = Math.max(1, Math.round(image.height * scale));
   try {
     const context = canvas.getContext("2d", { willReadFrequently: true });
     if (!context) return null;
     context.fillStyle = "#fff";
     context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    context.drawImage(image.source, 0, 0, canvas.width, canvas.height);
     return detectReceiptPaper(context.getImageData(0, 0, canvas.width, canvas.height));
   } catch {
     // Si el navegador no permite leer el canvas, se mantienen las pasadas completas.
@@ -170,18 +268,21 @@ function findReceiptPaper(image: HTMLImageElement): PaperRegion | null {
  *
  * @param image Fotografía decodificada, si el navegador reconoce su formato.
  * @param file Archivo original para el intento de lectura directo.
+ * @param paper Papel detectado: se lee solo esa zona y se blanquea el fondo,
+ * para que la mesa o la sombra del borde no aparezcan como letras.
  * @returns Copia optimizada para reconocimiento.
  */
 async function prepareReceiptImage(
-  image: HTMLImageElement | null,
+  image: ReceiptPhoto | null,
   file: File,
+  paper: PaperRegion | null,
 ): Promise<Blob> {
   if (!image) {
     return file;
   }
 
   try {
-    const surface = drawReceiptImage(image, true);
+    const surface = drawReceiptImage(image, true, 1, paper ?? undefined);
     if (!surface) {
       return file;
     }
@@ -239,6 +340,7 @@ async function prepareReceiptImage(
     }
 
     context.putImageData(imageData, 0, 0);
+    if (paper) maskReceiptBackground(surface, paper, 0);
     try {
       return await canvasToBlob(canvas);
     } finally {
@@ -328,19 +430,23 @@ function applyLocalContrast(
  *
  * @param file Imagen de la boleta.
  * @param onProgress Notificación de avance para la interfaz.
+ * @param onReading Recibe el texto de cada pasada; sirve para medir el lector.
  * @returns Borrador para que la persona revise y confirme los consumos.
  */
 export async function recognizeReceipt(
   file: File,
   onProgress: (progress: OcrProgress) => void,
+  onReading?: (pass: string, text: string) => void,
 ): Promise<ReceiptDraft> {
-  const photo = await loadImage(file).catch(() => null);
-  const image = await prepareReceiptImage(photo, file);
-  const { createWorker, OEM, PSM } = await import("tesseract.js");
-  let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
+  const loaded = await loadImage(file).catch(() => null);
+  const photo = loaded && straightenPhoto(loaded);
+  let worker: Awaited<ReturnType<typeof import("tesseract.js").createWorker>> | null = null;
   let retryProgress: number | null = null;
 
   try {
+    const paper = photo && findReceiptPaper(photo);
+    const image = await prepareReceiptImage(photo, file, paper);
+    const { createWorker, OEM, PSM } = await import("tesseract.js");
     worker = await createWorker("spa", OEM.LSTM_ONLY, {
       workerPath: "/ocr/worker.min.js",
       corePath: "/ocr/core",
@@ -358,13 +464,11 @@ export async function recognizeReceipt(
     });
 
     const result = await worker.recognize(image);
+    onReading?.("inicial", result.data.text);
     const original = parseReceiptText(result.data.text);
     const itemsSubtotal = original.items.reduce((sum, item) => sum + item.total, 0);
     const originalBalances = original.items.length > 0 &&
       itemsSubtotal === (original.declaredSubtotal ?? original.declaredTotal);
-    const paper = photo && (!originalBalances || original.explicitQuantityCount === 0 || hasQuantityBehindNoise(original))
-      ? findReceiptPaper(photo)
-      : null;
     if (
       !photo || (
         originalBalances && (!paper ||
@@ -413,6 +517,7 @@ export async function recognizeReceipt(
         });
 
         const detail = await worker.recognize(surface.canvas);
+        onReading?.(`relectura ${progress}`, detail.data.text);
         const draft = parseReceiptText(detail.data.text);
         alternateReadings.push(draft);
         return hasQuantityBehindNoise(draft) || (originalBalances &&
@@ -481,5 +586,6 @@ export async function recognizeReceipt(
       : alternateReadings.find((reading) => reading.items.length > 0) ?? finalDraft;
   } finally {
     await worker?.terminate();
+    photo?.release();
   }
 }

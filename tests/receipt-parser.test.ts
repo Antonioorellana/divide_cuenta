@@ -288,6 +288,147 @@ describe("parseReceiptText", () => {
     assert.equal(result.warnings.length, 0);
   });
 
+  it("repara letras leídas como dígitos en el monto sin tocar los nombres", () => {
+    const result = parseReceiptText([
+      "1 PISCO SOUR       S.900",
+      "1 PAPAS FRITAS     6.5OO",
+      "1 CHORRILLANA     12.5OO   L",
+      "1 SOLO BOLSO       3.000",
+      "1 CERVEZA          S9.38O",
+      "SUBTOTAL          37.2BO",
+    ].join("\n"));
+
+    assert.deepEqual(result.items.map(({ name, total }) => [name, total]), [
+      ["PISCO SOUR", 5900],
+      ["PAPAS FRITAS", 6500],
+      ["CHORRILLANA", 12500],
+      ["SOLO BOLSO", 3000],
+      ["CERVEZA", 9380],
+    ]);
+    assert.equal(result.declaredSubtotal, 37280);
+    assert.deepEqual(result.warnings, []);
+  });
+
+  it("no repara montos con menos de dos dígitos reales", () => {
+    assert.deepEqual(parseReceiptText("1 CAFE  S.OOO").items, []);
+  });
+
+  it("descarta encabezados sin dos puntos, fechas y folios", () => {
+    const result = parseReceiptText(`
+      RESTOBAR EL PATIO
+      Fecha 16/12/2026
+      Boleta N° 123456
+      Boleta N 123456
+      Folio 0045678
+      Mesa 123
+      Fono 22345678
+      2 SCHOP KUNSTMANN    9.000
+      HORA FELIZ PISCO     4.000
+      1 CAFE 16/12/2026
+      SUBTOTAL            13.000
+    `);
+
+    assert.deepEqual(result.items.map(({ name, total }) => [name, total]), [
+      ["SCHOP KUNSTMANN", 9000],
+      ["HORA FELIZ PISCO", 4000],
+    ]);
+    assert.deepEqual(result.warnings, []);
+  });
+
+  it("lee cantidades al final y separa el precio unitario cuando la multiplicación cuadra", () => {
+    const result = parseReceiptText(`
+      PISCO SOUR x2        11.800
+      CERVEZA   2   3.500   7.000
+      2 COCA COLA 2500 5000
+      GIN x2 6.000 12.000
+      1 SCHOP 500          4.000
+      Mix 2                3.000
+    `);
+
+    assert.deepEqual(
+      result.items.map(({ name, quantity, total }) => [name, quantity, total]),
+      [
+        ["PISCO SOUR", 2, 11800],
+        ["CERVEZA", 2, 7000],
+        ["COCA COLA", 2, 5000],
+        ["GIN", 2, 12000],
+        ["SCHOP 500", 1, 4000],
+        ["Mix 2", 1, 3000],
+      ],
+    );
+  });
+
+  it("limpia restos del margen y descarta lo que sigue a la propina en una precuenta enderezada", () => {
+    // Lectura real de Tesseract sobre una foto enderezada y recortada al papel.
+    const result = parseReceiptText([
+      "PRE-CUENTA",
+      "Mesa: 24",
+      "Personas: 3",
+      "1D: 48561",
+      "Fecha: 15/12/26 20:16:28",
+      "Garzón: Sherley",
+      "TN 2 Mojitos frutales              15.000",
+      "AUN Kunstmann Torobayo 500c         5,700",
+      "1 Tabla del asador             26.900",
+      "Subtotal                    47.600",
+      "PROPINA SUGERIDA 10            4,760",
+      "Subtotal                     52,380",
+      "ntl                       52,061",
+      "SABORES DE CALETA               |",
+      "L ATENTOD SÓN DEL MR Y TU VES",
+    ].join("\n"));
+
+    // Sin un dígito que rescatar, «AUN» queda en el nombre: quitar la primera
+    // palabra corta también borraría nombres reales como «Gin Tonic».
+    assert.deepEqual(
+      result.items.map(({ name, quantity, total }) => [name, quantity, total]),
+      [
+        ["Mojitos frutales", 2, 15000],
+        ["AUN Kunstmann Torobayo 500c", 1, 5700],
+        ["Tabla del asador", 1, 26900],
+      ],
+    );
+    assert.equal(result.declaredSubtotal, 47600);
+    assert.deepEqual(result.warnings, []);
+  });
+
+  it("descarta el ID de la mesa aunque el OCR lo lea como 1D o con restos del margen", () => {
+    const result = parseReceiptText([
+      "1D: AB561",
+      "N ID: 48561",
+      "ID 8561",
+      "2 Mojitos frutales           15.000",
+      "Subtotal                     15.000",
+    ].join("\n"));
+
+    assert.deepEqual(result.items.map(({ name, total }) => [name, total]), [["Mojitos frutales", 15000]]);
+  });
+
+  it("lee como 1 una barra en la columna de cantidades", () => {
+    const result = parseReceiptText([
+      "2 Mojitos frutales           15.000",
+      "| Kunstmann Torobayo 500c       5.700",
+      "1 Tabla del asador             26.900",
+      "|    Subtotal                 47.600",
+    ].join("\n"));
+
+    assert.deepEqual(result.items.map(({ name, quantity }) => [name, quantity]), [
+      ["Mojitos frutales", 2],
+      ["Kunstmann Torobayo 500c", 1],
+      ["Tabla del asador", 1],
+    ]);
+    assert.equal(result.declaredSubtotal, 47600);
+  });
+
+  it("no toma letras sueltas como margen si la boleta no tiene columna de cantidades", () => {
+    const result = parseReceiptText("RON 2 PISCOS 7.000\nAGUA 1.500");
+
+    assert.deepEqual(result.items.map(({ name, quantity }) => [name, quantity]), [
+      ["RON 2 PISCOS", 1],
+      ["AGUA", 1],
+    ]);
+  });
+
   it("informa cuando no encuentra líneas suficientemente confiables", () => {
     const result = parseReceiptText("MESA 12\nGRACIAS POR SU VISITA");
 

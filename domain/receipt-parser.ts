@@ -2,6 +2,8 @@ import type { BillItem } from "./models.ts";
 
 export type ReceiptParseResult = {
   items: BillItem[];
+  /** Cantidad impresa de cada consumo, o `null` si se asumió 1. */
+  explicitQuantities: Array<number | null>;
   explicitQuantityCount: number;
   ignoredLineCount: number;
   declaredSubtotal: number | null;
@@ -16,7 +18,10 @@ const SUBTOTAL_LABEL =
 const TOTAL_LABEL = /^total\b(?!\s*(?:\/|por\b))/;
 const TIP_LABEL = /^propina\b/;
 const SUMMARY_NOISE = /^[\p{L}\d]{1,2}[ \t]{2,}(?=(?:(?:sub\s*)?tota[l1i\]]?|propina)(?=\W|$))/u;
-const HEADER_LABEL = /^(?:mesa|personas?|id|fecha|garzon(?:a)?|cajer[oa]|folio|rut)\s*:/;
+const HEADER_LABEL = /^(?:mesa|personas?|[il1]d|fecha|garzon(?:a)?|cajer[oa]|folio|rut)\s*:/;
+// Encabezado sin dos puntos: etiqueta seguida solo de un número, fecha u hora.
+const HEADER_NUMBER_LINE =
+  /^(?:mesa|personas?|[il1]d|fecha|hora|garzon(?:a)?|mesero|cajer[oa]|caja|folio|rut|boleta|factura|ticket|comanda|orden|pedido|n[°º]|nro|numero|fono|telefono|tel|terminal|transaccion|autorizacion|codigo|cod)(?!\p{L})[\s.:#°º-]*(?:n[°ºo.]?\s*)?[#:.\s-]*\d[\d\s/.:#-]*$/u;
 const PER_PERSON_TOTAL = /\btotal\s*(?:\/\s*|por\s+)(?:comensal|persona)\b/;
 const MODIFIER_LINE = /^c{1,2}[.,]\s+(.+)$/i;
 const TRAILING_OCR_FRAGMENT = /(?<=\d)[ \t]{2,}[\p{L}]{1,2}\.?\s*$/u;
@@ -25,12 +30,30 @@ const TRAILING_OCR_FRAGMENT = /(?<=\d)[ \t]{2,}[\p{L}]{1,2}\.?\s*$/u;
 const CURRENCY_MARKER =
   /(?:[$＄]\s*|(?<![^\s+-])S(?=\d)|(?<=^|[ \t]{2}|[+-][ \t]*)S[ \t]+)/i;
 const MONEY_AT_END = new RegExp(
-  String.raw`(?<![\d.,])(?:[+-]\s*)?(?:${CURRENCY_MARKER.source})?(\d{1,3}(?:(?:[.,]\s*|\s)\d{3})+|\d{3,8})(?:\s*(?:clp|pesos?))?\s*$`,
+  String.raw`(?<![\d.,/])(?:[+-]\s*)?(?:${CURRENCY_MARKER.source})?(\d{1,3}(?:(?:[.,]\s*|\s)\d{3})+|\d{3,8})(?:\s*(?:clp|pesos?))?\s*$`,
   "i",
 );
 const MONEY_ONLY = new RegExp(`^${MONEY_AT_END.source}`, "i");
 const QUANTITY_PREFIX =
   /^[^\p{L}\d]{0,3}([1-9]\d?)(?:[.,]0{1,2})?\s*(?:[xX*]\s*)?(.+)$/u;
+// Restos del borde del papel o de la mesa delante de la columna de cantidades.
+const MARGIN_NOISE = /^(?:[^\s\d]{1,3}\s+){1,2}(?=[1-9](?:[.,]0{1,2})?\s+\p{L})/u;
+// Un 1 de la columna de cantidades leído como barra o como I mayúscula.
+const ONE_AS_BAR = /^[|Il!\]](?=\s+\p{L}{2})/u;
+const CLEAN_QUANTITY_ROW = /^[^\p{L}\d]{0,3}[1-9]\d?(?:[.,]0{1,2})?\s+\p{L}/u;
+const QUANTITY_SUFFIX = /^(.*\p{L}.*?)\s+[xX×*]\s?([1-9]\d?)$/u;
+// Columna de precio unitario, con o sin una columna de cantidad delante.
+const UNIT_PRICE_TAIL =
+  /^(.*?\p{L}.*?)\s+(?:(?:[xX×*]\s?)?([1-9]\d?)(?:[.,]0{1,2})?\s+)?(?:[$＄]\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,8})$/u;
+
+// Letras que el OCR suele leer en lugar de dígitos dentro de un monto.
+const DIGIT_LOOKALIKES: Record<string, string> = {
+  O: "0", o: "0", Q: "0", I: "1", l: "1", S: "5", s: "5", B: "8", Z: "2", z: "2",
+};
+const PRICE_WITH_LOOKALIKES = new RegExp(
+  String.raw`(^|[\s$＄])([0-9OoQIlSsBZz]{1,3}(?:[.,][0-9OoQIlSsBZz]{3})+)(?=(?:[ \t]{2,}\p{L}{1,2}\.?)?\s*$)`,
+  "u",
+);
 
 /**
  * Convierte un monto chileno reconocido por OCR a pesos enteros.
@@ -68,11 +91,61 @@ function normalizeSummaryLabel(value: string): string {
 
 function isSummaryLine(line: string): boolean {
   const normalized = normalizeSummaryLabel(line);
+  // El margen puede dejar una o dos letras sueltas delante de un encabezado.
+  const withoutMargin = normalized.replace(/^\S{1,2}\s+/, "");
   return (
     SUMMARY_LABEL.test(normalized) ||
     PER_PERSON_TOTAL.test(normalized) ||
-    HEADER_LABEL.test(normalized)
+    [normalized, withoutMargin].some(
+      (label) => HEADER_LABEL.test(label) || HEADER_NUMBER_LINE.test(label),
+    )
   );
+}
+
+/**
+ * Corrige letras leídas en lugar de dígitos en el monto final de una línea,
+ * como `S.900` o `12.5OO`. Solo actúa si el texto tiene la forma de un monto
+ * con separador de miles y al menos dos dígitos reales, para no tocar nombres.
+ * Una S pegada a los dígitos se conserva como signo de moneda.
+ *
+ * @param line Línea de OCR.
+ * @returns Línea con el monto reparado, o sin cambios.
+ */
+function repairPriceDigits(line: string): string {
+  return line.replace(PRICE_WITH_LOOKALIKES, (match, prefix: string, token: string) => {
+    const currency = /^[Ss](?=\d)/.test(token) ? token[0] : "";
+    const amount = token.slice(currency.length);
+    const realDigits = amount.replace(/\D/g, "").length;
+    if (!/[^\d.,]/.test(amount) || realDigits < 2) {
+      return match;
+    }
+    return prefix + currency + amount.replace(/[OoQIlSsBZz]/g, (letter) => DIGIT_LOOKALIKES[letter]);
+  });
+}
+
+/**
+ * Separa la columna de precio unitario (y la de cantidad, si está entre el
+ * nombre y el precio) cuando la multiplicación coincide con el total de la fila.
+ *
+ * @param itemText Texto de la fila sin el total.
+ * @param total Total de la fila.
+ * @param quantity Cantidad leída al inicio de la fila, si existe.
+ * @returns Nombre y cantidad respaldados por el cálculo, o `null`.
+ */
+function splitUnitPrice(
+  itemText: string,
+  total: number,
+  quantity: number | null,
+): { name: string; quantity: number } | null {
+  const match = itemText.match(UNIT_PRICE_TAIL);
+  if (!match) return null;
+  const middleQuantity = match[2] ? Number(match[2]) : null;
+  if (middleQuantity !== null && quantity !== null) return null;
+  const unitPrice = parseChileanAmount(match[3]);
+  const units = middleQuantity ?? quantity ?? 1;
+  return unitPrice !== null && unitPrice * units === total
+    ? { name: match[1], quantity: units }
+    : null;
 }
 
 function cleanItemName(value: string): string {
@@ -88,10 +161,11 @@ function cleanItemName(value: string): string {
 }
 
 function normalizeOcrLine(value: string): string {
-  return value
+  const line = value
     .replace(/[|¦]/g, "I")
     .replace(/^[^\p{L}\d]{1,3}(?=\s*[1Il][.,]0{2}\s)/u, "")
-    .replace(/^[Il](?=[.,]0{2}\s)/, "1")
+    .replace(/^[Il](?=[.,]0{2}\s)/, "1");
+  return repairPriceDigits(line)
     .replace(/(\d)\s*[.,]\s*(\d{3})(?=\D*$)/, "$1.$2")
     .trim();
 }
@@ -191,12 +265,20 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
 
   const declaredTotal = findDeclaredAmount(lines, TOTAL_LABEL);
   const declaredSubtotal = findDeclaredSubtotal(lines);
+  // Después de la propina solo vienen totales; una etiqueta mal leída no es un consumo.
+  const tipIndex = lines.findIndex((line) => TIP_LABEL.test(normalizeSummaryLabel(line)));
+  // Con una columna de cantidades legible, las letras sueltas antes de un
+  // número de un dígito son restos del margen y no parte del nombre.
+  const hasQuantityColumn = lines.some(
+    (line) => CLEAN_QUANTITY_ROW.test(line) && MONEY_AT_END.test(line),
+  );
   const items: BillItem[] = [];
+  const explicitQuantities: Array<number | null> = [];
   let explicitQuantityCount = 0;
   let ignoredLineCount = 0;
   let previousItem: BillItem | null = null;
 
-  for (const line of lines) {
+  for (const [lineIndex, line] of lines.entries()) {
     const moneyMatch = findLineAmount(line);
     const modifier = line.match(MODIFIER_LINE);
     const hasModifierPrice =
@@ -212,7 +294,7 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
     }
 
     previousItem = null;
-    if (!moneyMatch || isSummaryLine(line)) {
+    if (!moneyMatch || isSummaryLine(line) || (tipIndex !== -1 && lineIndex > tipIndex)) {
       ignoredLineCount += 1;
       continue;
     }
@@ -225,6 +307,9 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
 
     let itemText = line.slice(0, moneyMatch.index).trim();
     let explicitQuantity: number | null = null;
+    if (hasQuantityColumn && !CLEAN_QUANTITY_ROW.test(itemText)) {
+      itemText = itemText.replace(MARGIN_NOISE, "").replace(ONE_AS_BAR, "1");
+    }
     const quantityMatch = itemText.match(QUANTITY_PREFIX);
 
     if (quantityMatch) {
@@ -239,6 +324,20 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
         explicitQuantity = parsedQuantity;
         itemText = possibleName;
       }
+    }
+
+    const unitPriceSplit = splitUnitPrice(itemText, total, explicitQuantity);
+    if (unitPriceSplit) {
+      itemText = unitPriceSplit.name;
+      if (explicitQuantity !== null || unitPriceSplit.quantity > 1) {
+        explicitQuantity = unitPriceSplit.quantity;
+      }
+    }
+
+    const quantitySuffix = explicitQuantity === null ? itemText.match(QUANTITY_SUFFIX) : null;
+    if (quantitySuffix) {
+      explicitQuantity = Number(quantitySuffix[2]);
+      itemText = quantitySuffix[1];
     }
 
     const name = cleanItemName(itemText.replace(/\s+\/\s*$/, ""));
@@ -256,6 +355,7 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
       assignments: {},
     };
     items.push(previousItem);
+    explicitQuantities.push(explicitQuantity);
     if (explicitQuantity !== null) explicitQuantityCount += 1;
   }
 
@@ -279,6 +379,7 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
 
   return {
     items,
+    explicitQuantities,
     explicitQuantityCount,
     ignoredLineCount,
     declaredSubtotal,
