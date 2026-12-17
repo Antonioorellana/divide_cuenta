@@ -117,7 +117,7 @@ export function reconcileReceiptReadings(
       .filter((subtotal) => subtotal !== null),
   );
   if (subtotals.size !== 1) {
-    return original;
+    return findCorroboratedReading(original, alternateReadings) ?? original;
   }
 
   const [declaredSubtotal] = subtotals;
@@ -126,6 +126,20 @@ export function reconcileReceiptReadings(
   const difference = declaredSubtotal - currentSubtotal;
   if (difference === 0) {
     return draft;
+  }
+
+  if (
+    original.declaredSubtotal === null &&
+    alternateReadings.filter((reading) => reading.declaredSubtotal === declaredSubtotal).length >= 2
+  ) {
+    const balanced = alternateReadings.filter((reading) => selectReconciledReading(draft, reading));
+    const allocations = balanced.map(({ items }) =>
+      JSON.stringify(items.map(({ quantity, total }) => [quantity, total])),
+    );
+    // Una segunda pasada confirma la referencia antes de reemplazar filas completas.
+    if (new Set(allocations).size === 1) {
+      return balanced[0];
+    }
   }
 
   const changes = original.items.flatMap((item, itemIndex) => {
@@ -162,4 +176,26 @@ export function reconcileReceiptReadings(
       return change ? { ...item, total: change.amount } : item;
     }),
   };
+}
+
+/**
+ * Recupera una lectura completa si dos pasadas coinciden en todos los
+ * importes, cantidades y subtotal, aun cuando otra haya leído mal la etiqueta.
+ *
+ * @param original Borrador inicial que fija la cobertura mínima de filas.
+ * @param alternates Pasadas independientes de la foto.
+ * @returns Única lectura respaldada por dos pasadas o `null` si hay conflicto.
+ */
+function findCorroboratedReading(original: ReceiptDraft, alternates: ReceiptDraft[]): ReceiptDraft | null {
+  const groups = new Map<string, ReceiptDraft[]>();
+  for (const draft of [original, ...alternates]) {
+    if (!selectReconciledReading({ ...original, declaredSubtotal: draft.declaredSubtotal }, draft)) continue;
+    const key = JSON.stringify(draft.items.map(({ quantity, total }) => [quantity, total]));
+    const group = groups.get(key) ?? [];
+    group.push(draft);
+    groups.set(key, group);
+  }
+
+  const supported = [...groups.values()].filter((drafts) => drafts.length >= 2);
+  return supported.length === 1 ? supported[0][0] : null;
 }

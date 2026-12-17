@@ -4,6 +4,7 @@ import {
   selectReconciledReading,
 } from "../domain/receipt-reconciliation";
 import type { ReceiptDraft } from "../domain/receipt-reconciliation";
+import { detectReceiptPaper, type PaperRegion } from "./receipt-paper";
 
 const MAX_OCR_DIMENSION = 2400;
 const MIN_OCR_DIMENSION = 1800;
@@ -14,6 +15,12 @@ const NORMALIZATION_LOW_PERCENTILE = 0.01;
 const NORMALIZATION_HIGH_PERCENTILE = 0.99;
 const LOCAL_CONTRAST_RADIUS_RATIO = 22 / 1600;
 const LOCAL_CONTRAST_OFFSET = 22;
+const SHADOW_CONTRAST_GAIN = 900;
+const SHADOW_WHITE_POINT = 0.03;
+const PAPER_SAMPLE_DIMENSION = 360;
+const FOCUSED_OCR_DIMENSION = 2200;
+const FOCUSED_CHARACTER_SCALE = 1.5;
+const QUANTITY_BEHIND_NOISE = /^(?:[\p{L}]{1,2}[.:!]?\s+){1,3}[1-9]\d?\s+\p{L}/u;
 
 export type OcrProgress = {
   progress: number;
@@ -59,35 +66,100 @@ function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
  * @param image Imagen original decodificada.
  * @param allowUpscale Si se permite ampliar una foto pequeña.
  * @param horizontalScale Factor para separar caracteres impresos muy estrechos.
+ * @param paper Región confiable del papel detectada en la foto.
  * @returns Canvas listo para lectura o `null` si no hay contexto 2D.
  */
 function drawReceiptImage(
   image: HTMLImageElement,
   allowUpscale: boolean,
   horizontalScale = 1,
+  paper?: PaperRegion,
 ) {
-  const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
-  const targetDimension = horizontalScale > 1 ? WIDE_OCR_DIMENSION : MIN_OCR_DIMENSION;
+  const sourceX = (paper?.left ?? 0) * image.naturalWidth;
+  const sourceY = (paper?.top ?? 0) * image.naturalHeight;
+  const sourceWidth = (paper?.right ?? 1) * image.naturalWidth - sourceX;
+  const sourceHeight = (paper?.bottom ?? 1) * image.naturalHeight - sourceY;
+  const longestSide = Math.max(sourceWidth, sourceHeight);
+  const targetDimension = paper ? FOCUSED_OCR_DIMENSION :
+    horizontalScale > 1 ? WIDE_OCR_DIMENSION : MIN_OCR_DIMENSION;
   const baseScale =
     longestSide > MAX_OCR_DIMENSION
       ? MAX_OCR_DIMENSION / longestSide
       : allowUpscale && longestSide < targetDimension
         ? Math.min(MAX_UPSCALE, targetDimension / longestSide)
         : 1;
-  const width = image.naturalWidth * horizontalScale;
+  const width = sourceWidth * horizontalScale;
   // Limita ambos ejes incluso al ensanchar la foto para la lectura alternativa.
   const scale = Math.min(baseScale, MAX_OCR_DIMENSION / width);
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width * scale));
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  canvas.height = Math.max(1, Math.round(sourceHeight * scale));
   const context = canvas.getContext("2d", { willReadFrequently: true });
   if (!context) {
     return null;
   }
 
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, canvas.width, canvas.height);
   return { canvas, context };
+}
+
+/**
+ * Blanquea el fondo después del contraste para que el filtro no oscurezca
+ * el papel al promediar el borde con un margen blanco artificial.
+ *
+ * @param surface Copia recortada y con contraste normalizado.
+ * @param paper Región del papel en la foto original.
+ * @param inset Margen interior para una segunda pasada si quedan bordes visibles.
+ */
+function maskReceiptBackground(
+  { canvas, context }: NonNullable<ReturnType<typeof drawReceiptImage>>,
+  paper: PaperRegion,
+  inset: number,
+): void {
+  const outside = new Path2D();
+  outside.rect(0, 0, canvas.width, canvas.height);
+  const half = paper.outline.length / 2;
+  for (const [index, point] of paper.outline.entries()) {
+    const margin = point.x === 0 || point.x === 1 ? 0 : inset;
+    const croppedX = point.x + (index < half ? margin : -margin) - paper.left;
+    const x = croppedX * canvas.width / (paper.right - paper.left);
+    const y = (point.y - paper.top) * canvas.height / (paper.bottom - paper.top);
+    if (index === 0) outside.moveTo(x, y);
+    else outside.lineTo(x, y);
+  }
+  outside.closePath();
+  context.fillStyle = "#fff";
+  context.fill(outside, "evenodd");
+}
+
+/**
+ * Estima el contorno en una muestra pequeña sin reducir el original para el OCR.
+ *
+ * @param image Fotografía decodificada.
+ * @returns Papel detectado o `null` para continuar con la foto completa.
+ */
+function findReceiptPaper(image: HTMLImageElement): PaperRegion | null {
+  const scale = Math.min(1, PAPER_SAMPLE_DIMENSION / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  try {
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return detectReceiptPaper(context.getImageData(0, 0, canvas.width, canvas.height));
+  } catch {
+    // Si el navegador no permite leer el canvas, se mantienen las pasadas completas.
+    return null;
+  } finally {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
 }
 
 /**
@@ -167,7 +239,12 @@ async function prepareReceiptImage(
     }
 
     context.putImageData(imageData, 0, 0);
-    return await canvasToBlob(canvas);
+    try {
+      return await canvasToBlob(canvas);
+    } finally {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
   } catch {
     // El motor OCR todavía puede intentar procesar directamente el archivo.
     return file;
@@ -175,13 +252,25 @@ async function prepareReceiptImage(
 }
 
 /**
+ * Detecta un posible número de unidades precedido por marcas del fondo.
+ *
+ * @param draft Cargos del primer OCR.
+ * @returns Si conviene volver a leer la columna de cantidades.
+ */
+function hasQuantityBehindNoise(draft: ReceiptDraft): boolean {
+  return draft.items.some((item) => QUANTITY_BEHIND_NOISE.test(item.name));
+}
+
+/**
  * Aumenta el contraste por vecindad para compensar sombras sin corregir
  * dígitos por heurísticas. La tabla de sumas evita promediar cada región a mano.
  *
  * @param surface Canvas y contexto donde se dibujó la foto original.
+ * @param preserveGray Conserva niveles de gris para recuperar trazos débiles.
  */
 function applyLocalContrast(
   surface: NonNullable<ReturnType<typeof drawReceiptImage>>,
+  preserveGray = false,
 ): void {
   const { canvas: { width, height }, context } = surface;
   const imageData = context.getImageData(0, 0, width, height);
@@ -219,7 +308,12 @@ function applyLocalContrast(
         integral[top + right] + integral[top + left];
       const average = sum / (windowHeight * (right - left));
       const pixel = (row * width + column) * 4;
-      const color = pixels[pixel] < average - LOCAL_CONTRAST_OFFSET ? 0 : 255;
+      const deviation = pixels[pixel] - average;
+      // La diferencia relativa conserva los trazos incluso si la zona está oscura.
+      const color = preserveGray
+        ? Math.max(0, Math.min(255, 255 +
+          (deviation / Math.max(48, average) + SHADOW_WHITE_POINT) * SHADOW_CONTRAST_GAIN))
+        : deviation < -LOCAL_CONTRAST_OFFSET ? 0 : 255;
       pixels[pixel] = color;
       pixels[pixel + 1] = color;
       pixels[pixel + 2] = color;
@@ -266,61 +360,125 @@ export async function recognizeReceipt(
     const result = await worker.recognize(image);
     const original = parseReceiptText(result.data.text);
     const itemsSubtotal = original.items.reduce((sum, item) => sum + item.total, 0);
+    const originalBalances = original.items.length > 0 &&
+      itemsSubtotal === (original.declaredSubtotal ?? original.declaredTotal);
+    const paper = photo && (!originalBalances || original.explicitQuantityCount === 0 || hasQuantityBehindNoise(original))
+      ? findReceiptPaper(photo)
+      : null;
     if (
-      !photo ||
-      original.items.length === 0 ||
-      itemsSubtotal === (original.declaredSubtotal ?? original.declaredTotal)
+      !photo || (
+        originalBalances && (!paper ||
+          (original.explicitQuantityCount > 0 && !hasQuantityBehindNoise(original)))
+      )
     ) {
       return original;
     }
 
-    try {
-      const alternateReadings: ReceiptDraft[] = [];
-      retryProgress = 0.85;
-      onProgress({ progress: retryProgress, status: "checking prices" });
+    const alternateReadings: ReceiptDraft[] = [];
 
-      if (original.declaredSubtotal !== null) {
-        const wide = drawReceiptImage(photo, true, WIDE_CHARACTER_SCALE);
-        if (wide) {
-          const detail = await worker.recognize(wide.canvas).catch(() => null);
-          wide.canvas.width = 1;
-          wide.canvas.height = 1;
-          if (detail) {
-            const alternative = parseReceiptText(detail.data.text);
-            const reconciled = selectReconciledReading(original, alternative);
-            if (reconciled) {
-              return reconciled;
-            }
-          }
+    /**
+     * Lee y libera una variante antes de reservar memoria para la siguiente.
+     *
+     * @param progress Avance de la segunda etapa de OCR.
+     * @param options Tamaño, filtro y segmentación del intento.
+     * @returns Borrador conciliado de esta pasada cuando el subtotal lo respalda.
+     */
+    async function readVariant(
+      progress: number,
+      options: {
+        upscale: boolean;
+        horizontalScale?: number;
+        contrast?: "binary" | "grayscale";
+        pageMode?: typeof PSM.SINGLE_COLUMN | typeof PSM.SINGLE_BLOCK;
+        paper?: PaperRegion;
+        useGlobalThreshold?: boolean;
+        inset?: number;
+      },
+    ): Promise<ReceiptDraft | null> {
+      if (!photo || !worker) return null;
+
+      retryProgress = progress;
+      onProgress({ progress, status: "checking prices" });
+      let surface: ReturnType<typeof drawReceiptImage> = null;
+      try {
+        surface = drawReceiptImage(photo, options.upscale, options.horizontalScale, options.paper);
+        if (!surface) return null;
+        if (options.contrast) {
+          applyLocalContrast(surface, options.contrast === "grayscale");
+        }
+        if (options.paper) maskReceiptBackground(surface, options.paper, options.inset ?? 0);
+        await worker.setParameters({
+          tessedit_pageseg_mode: options.pageMode ?? PSM.SINGLE_BLOCK,
+          thresholding_method: options.pageMode && !options.useGlobalThreshold ? "2" : "0",
+        });
+
+        const detail = await worker.recognize(surface.canvas);
+        const draft = parseReceiptText(detail.data.text);
+        alternateReadings.push(draft);
+        return hasQuantityBehindNoise(draft) || (originalBalances &&
+          draft.explicitQuantityCount <= original.explicitQuantityCount)
+          ? null : selectReconciledReading(original, draft);
+      } catch {
+        // Algunas superficies no caben en memoria en móvil. Las otras lecturas siguen disponibles.
+        return null;
+      } finally {
+        if (surface) {
+          surface.canvas.width = 1;
+          surface.canvas.height = 1;
         }
       }
-
-      const contrast = drawReceiptImage(photo, false);
-      if (contrast) {
-        applyLocalContrast(contrast);
-        const detail = await worker.recognize(contrast.canvas);
-        alternateReadings.push(parseReceiptText(detail.data.text));
-        // Suelta la superficie grande antes de que el motor procese la siguiente.
-        contrast.canvas.width = 1;
-        contrast.canvas.height = 1;
-      }
-
-      retryProgress = 0.95;
-      const column = drawReceiptImage(photo, true);
-      if (column) {
-        await worker.setParameters({
-          tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
-          thresholding_method: "2", // Sauvola, adaptativo a la iluminación.
-        });
-        const detail = await worker.recognize(column.canvas);
-        alternateReadings.push(parseReceiptText(detail.data.text));
-      }
-
-      return reconcileReceiptReadings(original, alternateReadings);
-    } catch {
-      // Un fallo en la relectura conserva el borrador que ya puede revisarse.
-      return original;
     }
+
+    const wide = await readVariant(0.84, { upscale: true, horizontalScale: WIDE_CHARACTER_SCALE });
+    if (wide) return wide;
+
+    if (paper) {
+      const focused = await readVariant(0.86, {
+        upscale: true,
+        paper,
+        contrast: "grayscale",
+        pageMode: PSM.SINGLE_BLOCK,
+      });
+      if (focused) return focused;
+      const focusedWide = await readVariant(0.87, {
+        upscale: true,
+        paper,
+        horizontalScale: FOCUSED_CHARACTER_SCALE,
+        contrast: "grayscale",
+        pageMode: PSM.SINGLE_BLOCK,
+        useGlobalThreshold: true,
+        inset: 0.008,
+      });
+      if (focusedWide) return focusedWide;
+    }
+
+    const contrast = await readVariant(0.88, { upscale: false, contrast: "binary" });
+    if (contrast) return contrast;
+    const column = await readVariant(0.92, { upscale: true, pageMode: PSM.SINGLE_COLUMN });
+    if (column) return column;
+
+    const reconciled = reconcileReceiptReadings(original, alternateReadings);
+    if (
+      reconciled.declaredSubtotal !== null &&
+      reconciled.items.length > 0 &&
+      !hasQuantityBehindNoise(reconciled) &&
+      reconciled.items.reduce((sum, item) => sum + item.total, 0) === reconciled.declaredSubtotal
+    ) {
+      return reconciled;
+    }
+
+    const shadow = await readVariant(0.96, {
+      upscale: true,
+      horizontalScale: WIDE_CHARACTER_SCALE,
+      contrast: "grayscale",
+      pageMode: PSM.SINGLE_BLOCK,
+    });
+    if (shadow) return shadow;
+
+    const finalDraft = reconcileReceiptReadings(original, alternateReadings);
+    return finalDraft.items.length > 0
+      ? finalDraft
+      : alternateReadings.find((reading) => reading.items.length > 0) ?? finalDraft;
   } finally {
     await worker?.terminate();
   }

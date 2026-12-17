@@ -27,6 +27,35 @@ describe("selectReconciledReading", () => {
 });
 
 describe("reconcileReceiptReadings", () => {
+  it("usa una lectura completa corroborada cuando otra pasada leyó mal el subtotal", () => {
+    const original = parseReceiptText("1 CERVEZA 59.380\n1 AGUA 1.500\nSUBTOTAL 10.680");
+    const first = parseReceiptText("1 CERVEZA 9.380\n1 AGUA 1.500\nSUBTOTAL 10.880");
+    const second = parseReceiptText("1 CERVEZA 9.380\n1 AGUA 1.500\nSUBTOTAL 10.880");
+    const differentQuantity = parseReceiptText("2 CERVEZA 9.380\n1 AGUA 1.500\nSUBTOTAL 10.880");
+
+    assert.equal(reconcileReceiptReadings(original, [first, second]), first);
+    assert.equal(reconcileReceiptReadings(original, [first, differentQuantity]), original);
+  });
+
+  it("cambia un dígito extra al principio solo si otra pasada lee el precio correcto", () => {
+    const original = parseReceiptText("1 CERVEZA 49.380\n1 AGUA 1.500\nSUBTOTAL $10.880");
+    const retry = parseReceiptText("1 CERVEZA S9.380\n1 AGUA $1.500\nSUBTOTAL $10.880");
+
+    assert.equal(reconcileReceiptReadings(original, []).items[0].total, 49380);
+    assert.equal(reconcileReceiptReadings(original, [retry]).items[0].total, 9380);
+  });
+
+  it("recupera un borrador vacío cuando dos pasadas coinciden en el subtotal", () => {
+    const original = parseReceiptText("PRE-CUENTA");
+    const recovered = parseReceiptText("1 CERVEZA S9.380\n1 AGUA $1.500\nSUBTOTAL $10.880");
+    const reference = parseReceiptText("SUBTOTAL $10.880");
+    const differentPrices = parseReceiptText("1 CERVEZA $9.880\n1 AGUA $1.000\nSUBTOTAL $10.880");
+
+    assert.equal(reconcileReceiptReadings(original, [recovered, reference]), recovered);
+    assert.deepEqual(reconcileReceiptReadings(original, [recovered]).items, []);
+    assert.deepEqual(reconcileReceiptReadings(original, [recovered, differentPrices]).items, []);
+  });
+
   it("corrige dos importes leídos por separado si cuadran con el subtotal", () => {
     const original = parseReceiptText(`
       2 SCHOP AUSTRAL CALAF $49.380

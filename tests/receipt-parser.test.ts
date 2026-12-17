@@ -22,6 +22,28 @@ describe("parseChileanAmount", () => {
 });
 
 describe("parseReceiptText", () => {
+  it("une el importe de una etiqueta leída en otra línea y excluye el resumen de los cargos", () => {
+    const draft = parseReceiptText([
+      "2 Mojitos frutales       15.000",
+      "1 Kunstmann Torobayo 500c       5.700",
+      "1 Tabla del asador       26.900",
+      "i    Subtota]",
+      "47.600",
+      "== Propina sugerida 10    4.760",
+      "Subtota1    52.360",
+      "Tota]",
+      "52.360",
+    ].join("\n"));
+
+    assert.deepEqual(draft.items.map(({ name, quantity, total }) => [name, quantity, total]), [
+      ["Mojitos frutales", 2, 15000],
+      ["Kunstmann Torobayo 500c", 1, 5700],
+      ["Tabla del asador", 1, 26900],
+    ]);
+    assert.equal(draft.declaredSubtotal, 47600);
+    assert.equal(draft.declaredTotal, 52360);
+  });
+
   it("extrae cantidades, nombres y totales sin convertir resúmenes en consumos", () => {
     const result = parseReceiptText(`
       RESTAURANT LA ESQUINA
@@ -143,6 +165,15 @@ describe("parseReceiptText", () => {
     assert.equal(result.declaredTotal, 2200);
   });
 
+  it("recupera el subtotal antes de propina si el OCR añade marcas a los márgenes", () => {
+    const result = parseReceiptText(
+      "1 CERVEZA $9.380\n== Subtotal $9.380     E\n== Propina $938\n== Subtotal $10.318",
+    );
+
+    assert.deepEqual(result.items.map(({ total }) => total), [9380]);
+    assert.equal(result.declaredSubtotal, 9380);
+  });
+
   it("distingue las variantes de platos y los totales de una cuenta con propina", () => {
     const result = parseReceiptText(`
       2 SCHOP AUSTRAL CALAF       $09.380
@@ -194,6 +225,24 @@ describe("parseReceiptText", () => {
     const result = parseReceiptText("1 CAFE $2.000\nC. LECHE VEGETAL $500");
 
     assert.deepEqual(result.items.map(({ total }) => total), [2000, 500]);
+  });
+
+  it("reconoce una S como moneda al inicio de la columna de precios", () => {
+    const result = parseReceiptText(
+      "1 CERVEZA S9.380\n1 AGUA  S 1.500\n1 POLO S 8.000\nSUBTOTAL ＄18.880",
+    );
+    assert.deepEqual(result.items.map(({ name, total }) => [name, total]), [
+      ["CERVEZA", 9380], ["AGUA", 1500], ["POLO S", 8000],
+    ]);
+    assert.equal(result.declaredSubtotal, 18880);
+    assert.deepEqual(parseReceiptText("AJUSTE - S 2.000").items, []);
+  });
+
+  it("conserva un importe válido aunque la moneda falte", () => {
+    const result = parseReceiptText("1 PARRILLADA 95.900\nSUBTOTAL 95.900");
+
+    assert.equal(result.items[0].total, 95900);
+    assert.equal(result.declaredSubtotal, 95900);
   });
 
   it("evita asignar una variante al consumo anterior si falta el precio de su línea", () => {

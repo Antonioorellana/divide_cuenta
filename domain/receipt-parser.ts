@@ -2,6 +2,7 @@ import type { BillItem } from "./models.ts";
 
 export type ReceiptParseResult = {
   items: BillItem[];
+  explicitQuantityCount: number;
   ignoredLineCount: number;
   declaredSubtotal: number | null;
   declaredTotal: number | null;
@@ -14,13 +15,19 @@ const SUBTOTAL_LABEL =
   /^(?:sub\s*total\b|total\s*\(?\s*(?:impuestos?\s+incl(?:uidos?)?\b|sin\s+propina\b))/;
 const TOTAL_LABEL = /^total\b(?!\s*(?:\/|por\b))/;
 const TIP_LABEL = /^propina\b/;
+const SUMMARY_NOISE = /^[\p{L}\d]{1,2}[ \t]{2,}(?=(?:(?:sub\s*)?tota[l1i\]]?|propina)(?=\W|$))/u;
 const HEADER_LABEL = /^(?:mesa|personas?|id|fecha|garzon(?:a)?|cajer[oa]|folio|rut)\s*:/;
 const PER_PERSON_TOTAL = /\btotal\s*(?:\/\s*|por\s+)(?:comensal|persona)\b/;
 const MODIFIER_LINE = /^c{1,2}[.,]\s+(.+)$/i;
 const TRAILING_OCR_FRAGMENT = /(?<=\d)[ \t]{2,}[\p{L}]{1,2}\.?\s*$/u;
 
-const MONEY_AT_END =
-  /(?<![\d.,])(?:[+-]\s*)?(?:\$\s*)?(\d{1,3}(?:(?:[.,]\s*|\s)\d{3})+|\d{3,8})(?:\s*(?:clp|pesos?))?\s*$/i;
+// Una S suelta del nombre solo cuenta como moneda si pertenece a la columna de precios.
+const CURRENCY_MARKER =
+  /(?:[$＄]\s*|(?<![^\s+-])S(?=\d)|(?<=^|[ \t]{2}|[+-][ \t]*)S[ \t]+)/i;
+const MONEY_AT_END = new RegExp(
+  String.raw`(?<![\d.,])(?:[+-]\s*)?(?:${CURRENCY_MARKER.source})?(\d{1,3}(?:(?:[.,]\s*|\s)\d{3})+|\d{3,8})(?:\s*(?:clp|pesos?))?\s*$`,
+  "i",
+);
 const MONEY_ONLY = new RegExp(`^${MONEY_AT_END.source}`, "i");
 const QUANTITY_PREFIX =
   /^[^\p{L}\d]{0,3}([1-9]\d?)(?:[.,]0{1,2})?\s*(?:[xX*]\s*)?(.+)$/u;
@@ -43,15 +50,24 @@ export function parseChileanAmount(token: string): number | null {
   return digits.length <= 8 && value > 0 ? value : null;
 }
 
-function normalizeForComparison(value: string): string {
+/**
+ * Normaliza etiquetas de la boleta y descarta marcas impresas a su izquierda.
+ *
+ * @param value Línea leída por OCR.
+ * @returns Texto comparable que conserva letras y números.
+ */
+function normalizeSummaryLabel(value: string): string {
   return value
+    .replace(/^[^\p{L}\p{N}]+/u, "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .toLocaleLowerCase("es-CL");
+    .toLocaleLowerCase("es-CL")
+    .replace(SUMMARY_NOISE, "")
+    .replace(/^((?:sub\s*)?tota)[\]1i]?(?=\W|$)/, "$1l");
 }
 
 function isSummaryLine(line: string): boolean {
-  const normalized = normalizeForComparison(line);
+  const normalized = normalizeSummaryLabel(line);
   return (
     SUMMARY_LABEL.test(normalized) ||
     PER_PERSON_TOTAL.test(normalized) ||
@@ -102,9 +118,12 @@ function mergeDetachedPrices(lines: string[]): string[] {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     const nextLine = lines[index + 1];
+    const label = normalizeSummaryLabel(line);
+    const detachable = QUANTITY_PREFIX.test(line) ||
+      SUBTOTAL_LABEL.test(label) || TOTAL_LABEL.test(label) || TIP_LABEL.test(label);
 
     if (
-      QUANTITY_PREFIX.test(line) &&
+      detachable &&
       !MONEY_AT_END.test(line) &&
       nextLine &&
       MONEY_ONLY.test(nextLine)
@@ -129,8 +148,8 @@ function mergeDetachedPrices(lines: string[]): string[] {
  */
 function findDeclaredAmount(lines: string[], label: RegExp): number | null {
   const candidates = lines
-    .filter((line) => label.test(normalizeForComparison(line)))
-    .map((line) => line.match(MONEY_AT_END)?.[0] ?? "")
+    .filter((line) => label.test(normalizeSummaryLabel(line)))
+    .map((line) => line.replace(TRAILING_OCR_FRAGMENT, "").match(MONEY_AT_END)?.[0] ?? "")
     .map(parseChileanAmount)
     .filter((amount): amount is number => amount !== null);
 
@@ -144,7 +163,7 @@ function findDeclaredAmount(lines: string[], label: RegExp): number | null {
  * @returns Último subtotal legible anterior a la propina, o `null`.
  */
 function findDeclaredSubtotal(lines: string[]): number | null {
-  const tipIndex = lines.findIndex((line) => TIP_LABEL.test(normalizeForComparison(line)));
+  const tipIndex = lines.findIndex((line) => TIP_LABEL.test(normalizeSummaryLabel(line)));
   return findDeclaredAmount(
     tipIndex === -1 ? lines : lines.slice(0, tipIndex),
     SUBTOTAL_LABEL,
@@ -173,13 +192,15 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
   const declaredTotal = findDeclaredAmount(lines, TOTAL_LABEL);
   const declaredSubtotal = findDeclaredSubtotal(lines);
   const items: BillItem[] = [];
+  let explicitQuantityCount = 0;
   let ignoredLineCount = 0;
   let previousItem: BillItem | null = null;
 
   for (const line of lines) {
     const moneyMatch = findLineAmount(line);
     const modifier = line.match(MODIFIER_LINE);
-    const hasModifierPrice = moneyMatch && /\$|[.,]\d{3}/.test(moneyMatch[0]);
+    const hasModifierPrice =
+      moneyMatch && (CURRENCY_MARKER.test(moneyMatch[0]) || /[.,]\d{3}/.test(moneyMatch[0]));
     if (modifier && !hasModifierPrice) {
       if (previousItem) {
         const detail = modifier[1].replace(/[ \t]{3,}.*$/, "");
@@ -203,7 +224,7 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
     }
 
     let itemText = line.slice(0, moneyMatch.index).trim();
-    let quantity = 1;
+    let explicitQuantity: number | null = null;
     const quantityMatch = itemText.match(QUANTITY_PREFIX);
 
     if (quantityMatch) {
@@ -215,7 +236,7 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
         parsedQuantity <= 99 &&
         /\p{L}/u.test(possibleName)
       ) {
-        quantity = parsedQuantity;
+        explicitQuantity = parsedQuantity;
         itemText = possibleName;
       }
     }
@@ -229,12 +250,13 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
     previousItem = {
       id: `ocr-${items.length + 1}`,
       name,
-      quantity,
+      quantity: explicitQuantity ?? 1,
       total,
       shared: false,
       assignments: {},
     };
     items.push(previousItem);
+    if (explicitQuantity !== null) explicitQuantityCount += 1;
   }
 
   const warnings: string[] = [];
@@ -257,6 +279,7 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
 
   return {
     items,
+    explicitQuantityCount,
     ignoredLineCount,
     declaredSubtotal,
     declaredTotal,
