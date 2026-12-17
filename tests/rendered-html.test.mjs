@@ -44,7 +44,7 @@ test("renderiza la aplicación La Justa", async () => {
   );
   assert.match(
     html,
-    /Desarrollado por(?:\s*<!-- -->)?\s*<strong>Orvedevs<\/strong>\s*· Versión 1\.03/,
+    /Desarrollado por(?:\s*<!-- -->)?\s*<strong>Orvedevs<\/strong>\s*· Versión 1\.1/,
   );
   assert.doesNotMatch(html, /\bPiloto\b/i);
   assert.doesNotMatch(html, /Your site is taking shape|codex-preview/i);

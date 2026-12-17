@@ -5,6 +5,13 @@
 
 Los primeros hitos se identifican por fecha y commit. La numeración visible en la app comienza con la 1.02.
 
+## 1.1 · 17 de diciembre de 2026 · sin publicar
+
+- **Lectura de boletas inclinadas o curvadas.** La app endereza la foto por franjas antes de leerla, recorta el papel y blanquea el fondo. Las relecturas se aceptan cuando dos pasadas coinciden en los montos o cuando una lectura completa cuadra con el subtotal que repite la mayoría.
+- **Visor de la boleta.** Al tocar la foto se abre a pantalla completa con los consumos leídos debajo. Un toque acerca la zona elegida para comparar cada cobro.
+- **Subtotal automático.** El subtotal leído se usa directamente para cuadrar la cuenta. Solo hay que escribirlo si el lector no lo encuentra o si se quiere corregir.
+- **Identificación de la versión.** El pie muestra «Versión 1.1».
+
 ## 1.03 · 19 de noviembre de 2026
 
 - **Rediseño visual.** El inicio incorporó una portada con cócteles y papas fritas, una paleta ciruela con acentos fucsia y lima, y paneles de vidrio esmerilado. La distribución se adaptó a pantallas móviles y de escritorio.

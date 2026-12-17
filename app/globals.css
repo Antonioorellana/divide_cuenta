@@ -424,10 +424,21 @@ h1:focus {
 .capture-preview,
 .receipt-preview {
   position: relative;
+  display: block;
+  width: 100%;
   overflow: hidden;
+  padding: 0;
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--field);
+  color: var(--text);
+  cursor: zoom-in;
+}
+
+.capture-preview:focus-visible,
+.receipt-preview:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
 }
 
 .capture-preview {
@@ -455,10 +466,194 @@ h1:focus {
   position: absolute;
   right: 8px;
   bottom: 8px;
-  padding: 4px 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 4px 5px;
   border-radius: 8px;
   background: #1a1325e8;
   font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.receipt-preview span .ui-icon {
+  transform: scale(0.8);
+}
+
+.receipt-viewer {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #0b0810;
+  color: var(--text);
+  overscroll-behavior: contain;
+}
+
+.receipt-viewer[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.receipt-viewer::backdrop {
+  background: #0b0810f2;
+}
+
+.receipt-viewer header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+  border-bottom: 1px solid var(--line);
+}
+
+.receipt-viewer header small {
+  flex: 1;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.receipt-viewer header button {
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 1.5rem;
+  line-height: 1;
+}
+
+.receipt-viewer-stage {
+  display: grid;
+  overflow: auto;
+  place-items: center;
+  padding: 8px;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.receipt-viewer-stage.zoomed {
+  place-items: start;
+}
+
+.receipt-viewer-photo {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.receipt-viewer-photo img {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100dvh - 190px);
+  object-fit: contain;
+}
+
+.receipt-viewer-stage.zoomed .receipt-viewer-photo {
+  cursor: zoom-out;
+}
+
+.receipt-viewer-stage.zoomed .receipt-viewer-photo img {
+  width: 230vw;
+  max-width: none;
+  max-height: none;
+}
+
+.receipt-viewer-items {
+  max-height: 38dvh;
+  overflow: auto;
+  padding: 10px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.receipt-viewer-items summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.receipt-viewer-items summary b,
+.receipt-viewer-items li b {
+  color: var(--lime);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.receipt-viewer-items ol {
+  display: grid;
+  gap: 5px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.receipt-viewer-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.875rem;
+}
+
+.receipt-viewer-items li span {
+  overflow-wrap: anywhere;
+}
+
+.receipt-viewer-items p {
+  margin: 8px 0 0;
+  color: var(--lavender);
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+
+.detected-subtotal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--field);
+}
+
+.detected-subtotal span {
+  display: grid;
+  gap: 2px;
+}
+
+.detected-subtotal small {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.detected-subtotal strong {
+  font-size: 1.125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.detected-subtotal button {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+}
+
+.receipt-reconciliation [role="status"].subtotal-ok,
+.receipt-viewer-items .subtotal-ok {
+  color: var(--lime);
 }
 
 .capture-footer {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, CSSProperties } from "react";
+import type { ChangeEvent, CSSProperties, MouseEvent } from "react";
 import {
   calculateBillDistribution,
   isItemFullyAssigned,
@@ -125,6 +125,8 @@ export function CuentaApp() {
   const [detectedSubtotal, setDetectedSubtotal] = useState<number | null>(null);
   const [receiptSubtotalInput, setReceiptSubtotalInput] = useState("");
   const [ignoredLineCount, setIgnoredLineCount] = useState(0);
+  const [receiptViewerOpen, setReceiptViewerOpen] = useState(false);
+  const [editingSubtotal, setEditingSubtotal] = useState(false);
   const [shareStatus, setShareStatus] = useState("");
   const [sessionDeleted, setSessionDeleted] = useState(false);
   const [sessionResult, setSessionResult] = useState<"shared" | "deleted">(
@@ -211,7 +213,9 @@ export function CuentaApp() {
     setScanMessage("");
     setDetectedSubtotal(null);
     setReceiptSubtotalInput("");
+    setEditingSubtotal(false);
     setIgnoredLineCount(0);
+    setReceiptViewerOpen(false);
   }
 
   async function scanBillImage(file: File) {
@@ -253,6 +257,9 @@ export function CuentaApp() {
       setItems(parsedReceipt.items);
       setIgnoredLineCount(parsedReceipt.ignoredLineCount);
       setDetectedSubtotal(parsedReceipt.declaredSubtotal);
+      setReceiptSubtotalInput(
+        parsedReceipt.declaredSubtotal === null ? "" : String(parsedReceipt.declaredSubtotal),
+      );
       setScanProgress(1);
 
       if (parsedReceipt.items.length === 0) {
@@ -665,10 +672,15 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
               )}
 
               {billImageUrl && (
-                <div className="capture-preview">
+                <button
+                  className="capture-preview"
+                  type="button"
+                  onClick={() => setReceiptViewerOpen(true)}
+                  aria-label="Ver la boleta completa"
+                >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={billImageUrl} alt="Boleta seleccionada" />
-                </div>
+                  <img src={billImageUrl} alt="" />
+                </button>
               )}
 
               <button className="text-action" type="button" onClick={loadDemo}>
@@ -686,7 +698,7 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
               <p>En Safari toca Compartir y luego «Agregar a inicio».</p>
             </details>
             <p className="developer-credit">
-              Desarrollado por <strong>Orvedevs</strong> · Versión 1.03
+              Desarrollado por <strong>Orvedevs</strong> · Versión 1.1
             </p>
           </div>
         </section>
@@ -707,11 +719,18 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
 
           {billImageUrl && (
             <>
-              <div className="receipt-preview">
+              <button
+                className="receipt-preview"
+                type="button"
+                onClick={() => setReceiptViewerOpen(true)}
+                aria-label="Ver la boleta completa para comparar los cobros"
+              >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={billImageUrl} alt="Vista previa de la boleta" />
-                <span>Foto original conservada para compartir</span>
-              </div>
+                <img src={billImageUrl} alt="" />
+                <span aria-hidden="true">
+                  <i className="ui-icon icon-receipt" /> Toca para ver la boleta
+                </span>
+              </button>
               <div className="receipt-replace-actions">
                 <button
                   type="button"
@@ -870,29 +889,47 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
 
           {billImage && (
             <div className="receipt-reconciliation">
-              <label htmlFor="receipt-subtotal">Subtotal de la boleta en pesos</label>
-              <input
-                id="receipt-subtotal"
-                type="number"
-                inputMode="numeric"
-                min="1"
-                placeholder="67500"
-                value={receiptSubtotalInput}
-                onChange={(event) => setReceiptSubtotalInput(event.target.value)}
-                aria-describedby="receipt-subtotal-guide receipt-subtotal-status"
-              />
-              <p id="receipt-subtotal-guide">
-                Revisa la foto e ingresa el monto antes de propina.
-                {detectedSubtotal !== null &&
-                  ` El lector encontró un subtotal de ${formatCurrency(detectedSubtotal)}.`}
-              </p>
-              <p id="receipt-subtotal-status" role="status">
+              {detectedSubtotal !== null && !editingSubtotal ? (
+                <div className="detected-subtotal">
+                  <span>
+                    <small>Subtotal leído de la boleta</small>
+                    <strong>{formatCurrency(receiptSubtotal)}</strong>
+                  </span>
+                  <button type="button" onClick={() => setEditingSubtotal(true)}>
+                    Corregir
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <label htmlFor="receipt-subtotal">Subtotal de la boleta en pesos</label>
+                  <input
+                    id="receipt-subtotal"
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    placeholder="67500"
+                    value={receiptSubtotalInput}
+                    onChange={(event) => setReceiptSubtotalInput(event.target.value)}
+                    aria-describedby="receipt-subtotal-guide receipt-subtotal-status"
+                  />
+                  <p id="receipt-subtotal-guide">
+                    {detectedSubtotal === null
+                      ? "No pudimos leer el subtotal. Revisa la foto e ingresa el monto antes de propina."
+                      : `El lector encontró ${formatCurrency(detectedSubtotal)}. Corrígelo solo si la boleta muestra otro monto antes de propina.`}
+                  </p>
+                </>
+              )}
+              <p
+                id="receipt-subtotal-status"
+                className={subtotalMatches ? "subtotal-ok" : undefined}
+                role="status"
+              >
                 {subtotalMatches
-                  ? "El subtotal coincide con la suma de consumos."
+                  ? "✓ La suma de los consumos coincide con la boleta."
                   : hasReceiptSubtotal
                     ? `Hay una diferencia de ${formatCurrency(
                         Math.abs(receiptSubtotal - billSubtotal),
-                      )}. Revisa los consumos antes de continuar.`
+                      )}. Toca la foto para comparar los cobros.`
                     : "Ingresa el subtotal para continuar."}
               </p>
             </div>
@@ -1204,6 +1241,17 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
         </section>
       )}
 
+      {billImageUrl && (
+        <ReceiptViewer
+          open={receiptViewerOpen}
+          imageUrl={billImageUrl}
+          items={items}
+          itemsSubtotal={billSubtotal}
+          receiptSubtotal={hasReceiptSubtotal ? receiptSubtotal : null}
+          onClose={() => setReceiptViewerOpen(false)}
+        />
+      )}
+
       <BottomNavigation
         step={step}
         hasReceipt={hasReceipt && scanState !== "processing"}
@@ -1260,6 +1308,117 @@ function ScreenTitle({
       <h1 id="screen-title" tabIndex={-1}>{title}</h1>
       <p>{description}</p>
     </div>
+  );
+}
+
+/**
+ * Muestra la boleta a pantalla completa junto a los consumos leídos para
+ * comparar cada cobro. Un toque sobre la foto la amplía en ese punto.
+ *
+ * @param props Foto, consumos detectados y estado del visor.
+ * @returns Diálogo modal del visor.
+ */
+function ReceiptViewer({
+  open,
+  imageUrl,
+  items,
+  itemsSubtotal,
+  receiptSubtotal,
+  onClose,
+}: {
+  open: boolean;
+  imageUrl: string;
+  items: BillItem[];
+  itemsSubtotal: number;
+  receiptSubtotal: number | null;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [zoomed, setZoomed] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      setZoomed(false);
+      dialog.showModal();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  function toggleZoom(event: MouseEvent<HTMLButtonElement>) {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const ratioX = (event.clientX - bounds.left) / bounds.width;
+    const ratioY = (event.clientY - bounds.top) / bounds.height;
+    const nextZoomed = !zoomed;
+    setZoomed(nextZoomed);
+    if (nextZoomed) {
+      // Centra el punto tocado después de que la imagen crece.
+      requestAnimationFrame(() => {
+        stage.scrollLeft = ratioX * stage.scrollWidth - stage.clientWidth / 2;
+        stage.scrollTop = ratioY * stage.scrollHeight - stage.clientHeight / 2;
+      });
+    }
+  }
+
+  const matches = receiptSubtotal !== null && receiptSubtotal === itemsSubtotal;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="receipt-viewer"
+      aria-label="Boleta completa"
+      onClose={onClose}
+      onCancel={onClose}
+    >
+      <header>
+        <strong>Boleta</strong>
+        <small>{zoomed ? "Toca para alejar" : "Toca la foto para acercar"}</small>
+        <button type="button" onClick={onClose} aria-label="Cerrar la boleta">
+          ×
+        </button>
+      </header>
+      <div ref={stageRef} className={`receipt-viewer-stage ${zoomed ? "zoomed" : ""}`}>
+        <button
+          type="button"
+          className="receipt-viewer-photo"
+          onClick={toggleZoom}
+          aria-label={zoomed ? "Alejar la boleta" : "Acercar la boleta"}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={imageUrl} alt="Boleta completa" />
+        </button>
+      </div>
+      <details className="receipt-viewer-items" open>
+        <summary>
+          {items.length} {items.length === 1 ? "consumo leído" : "consumos leídos"}
+          <b>{formatCurrency(itemsSubtotal)}</b>
+        </summary>
+        <ol>
+          {items.map((item) => (
+            <li key={item.id}>
+              <span>
+                {item.quantity}× {item.name || "Sin nombre"}
+              </span>
+              <b>{formatCurrency(item.total)}</b>
+            </li>
+          ))}
+        </ol>
+        {receiptSubtotal !== null && (
+          <p className={matches ? "subtotal-ok" : undefined}>
+            {matches
+              ? `✓ Coincide con el subtotal de la boleta (${formatCurrency(receiptSubtotal)}).`
+              : `Subtotal de la boleta: ${formatCurrency(receiptSubtotal)} · diferencia ${formatCurrency(
+                  Math.abs(receiptSubtotal - itemsSubtotal),
+                )}`}
+          </p>
+        )}
+      </details>
+    </dialog>
   );
 }
 
