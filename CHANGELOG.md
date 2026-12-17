@@ -1,11 +1,11 @@
 # Historial de cambios de La Justa
 
-**Período** · 23 de julio al 19 de noviembre de 2026.  
-**Versión vigente al cierre** · 1.03, publicada en Vercel. [Abrir La Justa](https://la-justa-bice.vercel.app)
+**Período** · 23 de julio al 17 de diciembre de 2026.  
+**Versión vigente al cierre** · 1.1, publicada en Vercel y probada en iPhone. [Abrir La Justa](https://la-justa-bice.vercel.app)
 
 Los primeros hitos se identifican por fecha y commit. La numeración visible en la app comienza con la 1.02.
 
-## 1.1 · 17 de diciembre de 2026 · sin publicar
+## 1.1 · 17 de diciembre de 2026
 
 - **Lectura de boletas inclinadas o curvadas.** La app endereza la foto por franjas antes de leerla, recorta el papel y blanquea el fondo. Las relecturas se aceptan cuando dos pasadas coinciden en los montos o cuando una lectura completa cuadra con el subtotal que repite la mayoría.
 - **Visor de la boleta.** Al tocar la foto se abre a pantalla completa con los consumos leídos debajo. Un toque acerca la zona elegida para comparar cada cobro.
