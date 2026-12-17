@@ -105,6 +105,7 @@ h1:focus {
 }
 
 .app-frame {
+  --gutter: max(clamp(16px, 4.5vw, 28px), env(safe-area-inset-left), env(safe-area-inset-right));
   min-height: 100dvh;
   overflow-x: clip;
 }
@@ -892,6 +893,7 @@ input::placeholder {
 
 .consumption-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 7px 14px;
@@ -933,18 +935,16 @@ input::placeholder {
 }
 
 .assignment-pills {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
   gap: 7px;
-  overflow-x: auto;
   margin-top: 11px;
-  padding: 4px;
-  scrollbar-width: thin;
 }
 
 .person-assignment,
 .pending-unit {
   display: grid;
-  min-width: 68px;
+  min-width: 0;
   min-height: 55px;
   place-items: center;
   padding: 6px 8px;
@@ -955,11 +955,8 @@ input::placeholder {
 }
 
 .person-assignment span {
-  max-width: 95px;
-  overflow: hidden;
   font-size: 0.8125rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .person-assignment.active {
@@ -978,14 +975,17 @@ input::placeholder {
 }
 
 .share-control {
+  position: relative;
   display: flex;
   min-height: 54px;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--field);
   cursor: pointer;
 }
 
@@ -1001,6 +1001,9 @@ input::placeholder {
 
 .share-control input {
   position: absolute;
+  inset-inline-end: 11px;
+  width: 41px;
+  height: 24px;
   opacity: 0;
 }
 
@@ -1405,6 +1408,43 @@ input::placeholder {
 
   .hero-copy h1 {
     font-size: clamp(3.4rem, 7vw, 6.25rem);
+  }
+}
+
+@media (min-width: 960px) {
+  .app-frame {
+    --flow-width: 1056px;
+    --dock-width: 540px;
+  }
+
+  .participant-list,
+  .consumption-list,
+  .summary-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .screen-title h1 {
+    font-size: 3.5rem;
+  }
+
+  .screen-title p {
+    font-size: 1.0625rem;
+  }
+
+  .consumption-card,
+  .item-editor-card {
+    padding: 19px;
+  }
+}
+
+@media (max-height: 480px) {
+  .assign-screen {
+    padding-bottom: 18px;
+  }
+
+  .assignment-footer {
+    position: static;
+    margin-bottom: calc(100px + env(safe-area-inset-bottom));
   }
 }
 

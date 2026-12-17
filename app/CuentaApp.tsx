@@ -91,7 +91,7 @@ function describeOcrStatus(status: string): string {
     "loading language traineddata": "Cargando español",
     "initializing api": "Ajustando el reconocimiento",
     "recognizing text": "Leyendo consumos y precios",
-    "checking prices": "Comprobando los importes de la boleta",
+    "checking prices": "Mejorando el contraste y comprobando los importes",
   };
 
   return descriptions[status] ?? "Analizando la boleta";
@@ -994,7 +994,7 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
         <section className="screen assign-screen">
           <ScreenTitle
             title="Asignar consumo"
-            description="Toca un alias por cada unidad. Activa Compartir cuando todos comieron del mismo consumo."
+            description="Toca un alias por cada unidad. Activa Compartir para dividir un consumo entre varios alias."
           />
 
           <div className="consumption-list">
@@ -1030,6 +1030,19 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
                       {complete ? "✓ Completo" : "○ Incompleto"}
                     </span>
                   </div>
+
+                  <label className="share-control">
+                    <span>
+                      <strong>Compartir</strong>
+                      <small>Divide el valor entre los seleccionados</small>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={item.shared}
+                      onChange={() => toggleShared(item.id)}
+                    />
+                    <i aria-hidden="true" />
+                  </label>
 
                   <div className="assignment-pills">
                     {participants.map((participant) => {
@@ -1070,19 +1083,6 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
                       </span>
                     )}
                   </div>
-
-                  <label className="share-control">
-                    <span>
-                      <strong>Compartir</strong>
-                      <small>Divide el valor entre los seleccionados</small>
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={item.shared}
-                      onChange={() => toggleShared(item.id)}
-                    />
-                    <i aria-hidden="true" />
-                  </label>
                 </article>
               );
             })}
@@ -1159,6 +1159,17 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
             </div>
           </article>
 
+          <div className="privacy-before-share">
+            La sesión se elimina después de compartir exitosamente.
+          </div>
+          <button
+            className="primary-action share-action"
+            onClick={shareSummary}
+          >
+            ↗ {billImage ? "Compartir resumen y boleta" : "Compartir resumen"}
+          </button>
+          {shareStatus && <p className="share-status" role="status">{shareStatus}</p>}
+
           <p className="section-label">Participantes</p>
           <div className="summary-list">
             {participants.map((participant) => (
@@ -1184,16 +1195,6 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
             <span>✓</span> Total distribuido: {formatCurrency(grandTotal)}
           </div>
 
-          <div className="privacy-before-share">
-            La sesión se elimina después de compartir exitosamente.
-          </div>
-          <button
-            className="primary-action share-action"
-            onClick={shareSummary}
-          >
-            ↗ {billImage ? "Compartir resumen y boleta" : "Compartir resumen"}
-          </button>
-          {shareStatus && <p className="share-status">{shareStatus}</p>}
           <button
             className="delete-action"
             onClick={() => deleteSession("deleted")}
