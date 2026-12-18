@@ -119,6 +119,56 @@ describe("parseReceiptText", () => {
     assert.deepEqual(result.warnings, []);
   });
 
+  it("distingue el total de comanda de Bar La Torre del total con propina", () => {
+    const result = parseReceiptText(`
+      1.00 JACK N7             6.000
+      1.00 TRAGO DE LA CASA    5.000
+      1.00 JACK HONEY          6.000
+      1.00 MOJITO FRUTAL       4.000
+      3.00 SHOT TEQUILA        6.000
+      1.00 CHORRILLANA CLASICA 21.500
+      1.00 SHOT TEQUILA        2.000
+      1.00 TOM COLLINS         6.000
+      TOTAL COMANDA           56.500
+      TOTAL A PAGAR           56.500
+      Propina sugerida (10%) : 5.650
+      Total a Pagar con Propina :
+      62.150
+    `);
+
+    assert.deepEqual(result.items.map(({ quantity, total }) => [quantity, total]), [
+      [1, 6000], [1, 5000], [1, 6000], [1, 4000],
+      [3, 6000], [1, 21500], [1, 2000], [1, 6000],
+    ]);
+    assert.equal(result.declaredSubtotal, 56500);
+    assert.equal(result.declaredTotal, 62150);
+    assert.deepEqual(result.warnings, []);
+  });
+
+  it("usa el total a pagar anterior a la propina si no se leyó la comanda", () => {
+    const result = parseReceiptText(
+      "1 Agua 2.000\nTOTAL A PAGAR:\n2.000\nPropina sugerida 200\nTOTAL A PAGAR 2.200",
+    );
+    assert.equal(result.declaredSubtotal, 2000);
+    assert.equal(result.declaredTotal, 2200);
+  });
+
+  it("prioriza el total de comanda y conserva la diferencia con los consumos", () => {
+    const result = parseReceiptText(
+      "1 Agua 2.000\nTOTAL COMANDA 2.500\nTOTAL A PAGAR 2.000\nPropina sugerida 250",
+    );
+    assert.equal(result.declaredSubtotal, 2500);
+    assert.equal(result.warnings.length, 1);
+  });
+
+  it("no confunde la suma calculada o el total con propina con un subtotal impreso", () => {
+    for (const end of ["", "TOTAL A PAGAR CON PROPINA 2.200", "Propina 200\nTOTAL COMANDA 2.200"]) {
+      const result = parseReceiptText(`1 Agua 2.000\n${end}`);
+      assert.equal(result.declaredSubtotal, null);
+      assert.equal(result.items[0].total, 2000);
+    }
+  });
+
   it("informa si la suma se aparta del subtotal explícito", () => {
     const result = parseReceiptText("AGUA $1.000\nSUBTOTAL $1.500");
 
@@ -284,6 +334,7 @@ describe("parseReceiptText", () => {
         { name: "SQUIRT", quantity: 1, total: 6500 },
       ],
     );
+    assert.equal(result.declaredSubtotal, 67500);
     assert.equal(result.declaredTotal, 67500);
     assert.equal(result.warnings.length, 0);
   });

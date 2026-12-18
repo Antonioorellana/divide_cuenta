@@ -123,10 +123,8 @@ export function CuentaApp() {
   const [scanProgress, setScanProgress] = useState(0);
   const [scanMessage, setScanMessage] = useState("");
   const [detectedSubtotal, setDetectedSubtotal] = useState<number | null>(null);
-  const [receiptSubtotalInput, setReceiptSubtotalInput] = useState("");
   const [ignoredLineCount, setIgnoredLineCount] = useState(0);
   const [receiptViewerOpen, setReceiptViewerOpen] = useState(false);
-  const [editingSubtotal, setEditingSubtotal] = useState(false);
   const [shareStatus, setShareStatus] = useState("");
   const [sessionDeleted, setSessionDeleted] = useState(false);
   const [sessionResult, setSessionResult] = useState<"shared" | "deleted">(
@@ -145,14 +143,11 @@ export function CuentaApp() {
   }, [billImageUrl]);
 
   const billSubtotal = items.reduce((sum, item) => sum + item.total, 0);
-  const receiptSubtotal = Number(receiptSubtotalInput);
-  const hasReceiptSubtotal =
-    Number.isSafeInteger(receiptSubtotal) && receiptSubtotal > 0;
-  const subtotalMatches = hasReceiptSubtotal && billSubtotal === receiptSubtotal;
+  // El monto impreso es una referencia independiente. El reparto usa los consumos revisados.
+  const subtotalMatches = detectedSubtotal === billSubtotal;
   const canContinueFromItems =
     items.length > 0 &&
-    items.every((item) => item.name.trim() && isValidLineTotal(item.total)) &&
-    (!billImage || subtotalMatches);
+    items.every((item) => item.name.trim() && isValidLineTotal(item.total));
   const canAssign =
     canContinueFromItems &&
     participants.length >= 2 &&
@@ -212,8 +207,6 @@ export function CuentaApp() {
     setScanProgress(0);
     setScanMessage("");
     setDetectedSubtotal(null);
-    setReceiptSubtotalInput("");
-    setEditingSubtotal(false);
     setIgnoredLineCount(0);
     setReceiptViewerOpen(false);
   }
@@ -257,9 +250,6 @@ export function CuentaApp() {
       setItems(parsedReceipt.items);
       setIgnoredLineCount(parsedReceipt.ignoredLineCount);
       setDetectedSubtotal(parsedReceipt.declaredSubtotal);
-      setReceiptSubtotalInput(
-        parsedReceipt.declaredSubtotal === null ? "" : String(parsedReceipt.declaredSubtotal),
-      );
       setScanProgress(1);
 
       if (parsedReceipt.items.length === 0) {
@@ -887,50 +877,25 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
             <strong>Suma de consumos {formatCurrency(billSubtotal)}</strong>
           </div>
 
-          {billImage && (
+          {billImage && items.length > 0 && (
             <div className="receipt-reconciliation">
-              {detectedSubtotal !== null && !editingSubtotal ? (
-                <div className="detected-subtotal">
-                  <span>
-                    <small>Subtotal leído de la boleta</small>
-                    <strong>{formatCurrency(receiptSubtotal)}</strong>
-                  </span>
-                  <button type="button" onClick={() => setEditingSubtotal(true)}>
-                    Corregir
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <label htmlFor="receipt-subtotal">Subtotal de la boleta en pesos</label>
-                  <input
-                    id="receipt-subtotal"
-                    type="number"
-                    inputMode="numeric"
-                    min="1"
-                    placeholder="67500"
-                    value={receiptSubtotalInput}
-                    onChange={(event) => setReceiptSubtotalInput(event.target.value)}
-                    aria-describedby="receipt-subtotal-guide receipt-subtotal-status"
-                  />
-                  <p id="receipt-subtotal-guide">
-                    {detectedSubtotal === null
-                      ? "No pudimos leer el subtotal. Revisa la foto e ingresa el monto antes de propina."
-                      : `El lector encontró ${formatCurrency(detectedSubtotal)}. Corrígelo solo si la boleta muestra otro monto antes de propina.`}
-                  </p>
-                </>
-              )}
-              <p
-                id="receipt-subtotal-status"
-                className={subtotalMatches ? "subtotal-ok" : undefined}
-                role="status"
-              >
-                {subtotalMatches
-                  ? "✓ La suma de los consumos coincide con la boleta."
-                  : hasReceiptSubtotal
-                    ? `Hay una diferencia de ${formatCurrency(
-                        Math.abs(receiptSubtotal - billSubtotal),
-                      )}. Toca la foto para comparar los cobros.`
-                    : "Ingresa el subtotal para continuar."}
+              <div className="detected-subtotal">
+                <span>
+                  <small>{detectedSubtotal === null ? "Subtotal calculado" : "Subtotal leído de la boleta"}</small>
+                  <strong>{formatCurrency(detectedSubtotal ?? billSubtotal)}</strong>
+                </span>
+                <button type="button" onClick={() => setReceiptViewerOpen(true)}>
+                  Comparar
+                </button>
+              </div>
+              <p className={subtotalMatches ? "subtotal-ok" : undefined} role="status">
+                {detectedSubtotal === null
+                  ? "No se pudo verificar el subtotal impreso. Revisa los consumos antes de continuar."
+                  : subtotalMatches
+                    ? "✓ La suma de los consumos coincide con la boleta."
+                    : `Hay una diferencia de ${formatCurrency(
+                        Math.abs(detectedSubtotal - billSubtotal),
+                      )}. Revisa los consumos. Se repartirá la suma de ${formatCurrency(billSubtotal)} antes de propina.`}
               </p>
             </div>
           )}
@@ -1247,7 +1212,7 @@ Total distribuido: ${formatCurrency(grandTotal)} ✓`;
           imageUrl={billImageUrl}
           items={items}
           itemsSubtotal={billSubtotal}
-          receiptSubtotal={hasReceiptSubtotal ? receiptSubtotal : null}
+          receiptSubtotal={detectedSubtotal}
           onClose={() => setReceiptViewerOpen(false)}
         />
       )}

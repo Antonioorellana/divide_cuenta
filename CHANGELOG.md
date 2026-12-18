@@ -5,6 +5,12 @@
 
 Los primeros hitos se identifican por fecha y commit. La numeración visible en la app comienza con la 1.02.
 
+## 1.1 · Corrección del subtotal automático
+
+- El reparto usa la suma de los consumos revisados y se actualiza al editarlos. Si el subtotal impreso falta o difiere, la app avisa y permite comparar la foto sin pedir que se escriba un monto.
+- El lector reconoce «TOTAL COMANDA» y, antes de una propina explícita, «TOTAL A PAGAR». Mantiene separado el total con propina.
+- Si los precios de la foto enderezada no cuadran, el lector vuelve a comprobarlos en la foto original.
+
 ## 1.1 · 17 de diciembre de 2026
 
 - **Lectura de boletas inclinadas o curvadas.** La app endereza la foto por franjas antes de leerla, recorta el papel y blanquea el fondo. Las relecturas se aceptan cuando dos pasadas coinciden en los montos o cuando una lectura completa cuadra con el subtotal que repite la mayoría.

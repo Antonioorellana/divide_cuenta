@@ -874,7 +874,6 @@ h1:focus {
 
 .item-editor-card input,
 .new-item-card input,
-.receipt-reconciliation input,
 .add-person-field input {
   width: 100%;
   min-width: 0;
@@ -956,10 +955,6 @@ input::placeholder {
 .receipt-reconciliation {
   display: grid;
   gap: 8px;
-}
-
-.receipt-reconciliation label {
-  font-weight: 750;
 }
 
 .receipt-reconciliation p {

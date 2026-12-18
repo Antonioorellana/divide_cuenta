@@ -66,6 +66,16 @@ function samplePhoto(image: ReceiptPhoto, dimension: number): ImageData | null {
   }
 }
 
+/** Representa la foto original sin reservar un segundo canvas. */
+function originalPhoto(image: HTMLImageElement): ReceiptPhoto {
+  return {
+    source: image,
+    width: image.naturalWidth,
+    height: image.naturalHeight,
+    release: () => {},
+  };
+}
+
 /**
  * Endereza las líneas de una boleta inclinada o curvada antes de leerla.
  * Tesseract une el nombre de una fila con el precio de la vecina cuando las
@@ -76,13 +86,7 @@ function samplePhoto(image: ReceiptPhoto, dimension: number): ImageData | null {
  * @returns Foto enderezada o la original.
  */
 function straightenPhoto(image: HTMLImageElement): ReceiptPhoto {
-  const original: ReceiptPhoto = {
-    source: image,
-    width: image.naturalWidth,
-    height: image.naturalHeight,
-    release: () => {},
-  };
-
+  const original = originalPhoto(image);
   const paperSample = samplePhoto(original, PAPER_SAMPLE_DIMENSION);
   const paper = paperSample && detectReceiptPaper(paperSample);
   const sample = paper && samplePhoto(original, STRAIGHTEN_SAMPLE_DIMENSION);
@@ -363,6 +367,14 @@ function hasQuantityBehindNoise(draft: ReceiptDraft): boolean {
   return draft.items.some((item) => QUANTITY_BEHIND_NOISE.test(item.name));
 }
 
+/** Comprueba que los cargos coincidan con una referencia impresa antes de propina. */
+function balancesWithPrintedSubtotal(draft: ReceiptDraft): boolean {
+  return draft.declaredSubtotal !== null &&
+    draft.items.length > 0 &&
+    !hasQuantityBehindNoise(draft) &&
+    draft.items.reduce((sum, item) => sum + item.total, 0) === draft.declaredSubtotal;
+}
+
 /**
  * Aumenta el contraste por vecindad para compensar sombras sin corregir
  * dígitos por heurísticas. La tabla de sumas evita promediar cada región a mano.
@@ -490,6 +502,7 @@ export async function recognizeReceipt(
     async function readVariant(
       progress: number,
       options: {
+        source?: ReceiptPhoto;
         upscale: boolean;
         horizontalScale?: number;
         contrast?: "binary" | "grayscale";
@@ -505,7 +518,9 @@ export async function recognizeReceipt(
       onProgress({ progress, status: "checking prices" });
       let surface: ReturnType<typeof drawReceiptImage> = null;
       try {
-        surface = drawReceiptImage(photo, options.upscale, options.horizontalScale, options.paper);
+        surface = drawReceiptImage(
+          options.source ?? photo, options.upscale, options.horizontalScale, options.paper,
+        );
         if (!surface) return null;
         if (options.contrast) {
           applyLocalContrast(surface, options.contrast === "grayscale");
@@ -559,16 +574,16 @@ export async function recognizeReceipt(
 
     const contrast = await readVariant(0.88, { upscale: false, contrast: "binary" });
     if (contrast) return contrast;
+    // Antes de cambiar la segmentación, comprueba si las lecturas por
+    // bloques ya resuelven los importes con una única suma posible.
+    const blockDraft = reconcileReceiptReadings(original, alternateReadings);
+    if (balancesWithPrintedSubtotal(blockDraft)) return blockDraft;
+
     const column = await readVariant(0.92, { upscale: true, pageMode: PSM.SINGLE_COLUMN });
     if (column) return column;
 
     const reconciled = reconcileReceiptReadings(original, alternateReadings);
-    if (
-      reconciled.declaredSubtotal !== null &&
-      reconciled.items.length > 0 &&
-      !hasQuantityBehindNoise(reconciled) &&
-      reconciled.items.reduce((sum, item) => sum + item.total, 0) === reconciled.declaredSubtotal
-    ) {
+    if (balancesWithPrintedSubtotal(reconciled)) {
       return reconciled;
     }
 
@@ -581,6 +596,21 @@ export async function recognizeReceipt(
     if (shadow) return shadow;
 
     const finalDraft = reconcileReceiptReadings(original, alternateReadings);
+    // El remuestreo puede deformar el signo de pesos. Si la cuenta no cuadra,
+    // contrasta importes con la imagen intacta sin descartar dígitos por su forma.
+    if (loaded && photo.source !== loaded && !balancesWithPrintedSubtotal(finalDraft)) {
+      const intact = await readVariant(0.98, {
+        source: originalPhoto(loaded),
+        upscale: true,
+        horizontalScale: WIDE_CHARACTER_SCALE,
+      });
+      if (intact) return intact;
+      // La foto original puede confirmar el subtotal de una lectura previa
+      // aunque el primer intento haya confundido el signo de pesos.
+      const confirmed = reconcileReceiptReadings(original, alternateReadings);
+      if (balancesWithPrintedSubtotal(confirmed)) return confirmed;
+    }
+
     return finalDraft.items.length > 0
       ? finalDraft
       : alternateReadings.find((reading) => reading.items.length > 0) ?? finalDraft;

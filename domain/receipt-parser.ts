@@ -15,6 +15,8 @@ const SUMMARY_LABEL =
   /^(?:total|sub\s*total|propina|iva|impuesto|neto|exento|descuento|efectivo|tarjeta|debito|credito|vuelto|cambio|pago|monto|comensal(?:es)?)\b/;
 const SUBTOTAL_LABEL =
   /^(?:sub\s*total\b|total\s*\(?\s*(?:impuestos?\s+incl(?:uidos?)?\b|sin\s+propina\b))/;
+const ORDER_TOTAL_LABEL = /^total\s+comanda\b(?=\s*[:$＄.\-\d])/;
+const AMOUNT_DUE_LABEL = /^total\s+a\s+pagar\b(?=\s*[:$＄.\-\d])/;
 const TOTAL_LABEL = /^total\b(?!\s*(?:\/|por\b))/;
 const TIP_LABEL = /^propina\b/;
 const SUMMARY_NOISE = /^[\p{L}\d]{1,2}[ \t]{2,}(?=(?:(?:sub\s*)?tota[l1i\]]?|propina)(?=\W|$))/u;
@@ -234,14 +236,16 @@ function findDeclaredAmount(lines: string[], label: RegExp): number | null {
  * Busca el subtotal de consumos antes de que el comercio agregue la propina.
  *
  * @param lines Líneas reconocidas, en el orden de la precuenta.
+ * @param tipIndex Posición de la primera propina o -1 si no se leyó.
  * @returns Último subtotal legible anterior a la propina, o `null`.
  */
-function findDeclaredSubtotal(lines: string[]): number | null {
-  const tipIndex = lines.findIndex((line) => TIP_LABEL.test(normalizeSummaryLabel(line)));
-  return findDeclaredAmount(
-    tipIndex === -1 ? lines : lines.slice(0, tipIndex),
-    SUBTOTAL_LABEL,
-  );
+function findDeclaredSubtotal(lines: string[], tipIndex: number): number | null {
+  const beforeTip = tipIndex === -1 ? lines : lines.slice(0, tipIndex);
+  // «Total a pagar» por sí solo puede incluir propina. Solo sirve como
+  // referencia si viene antes de una propina explícita y sin otro subtotal.
+  return findDeclaredAmount(beforeTip, SUBTOTAL_LABEL) ??
+    findDeclaredAmount(beforeTip, ORDER_TOTAL_LABEL) ??
+    (tipIndex === -1 ? null : findDeclaredAmount(beforeTip, AMOUNT_DUE_LABEL));
 }
 
 /**
@@ -264,9 +268,9 @@ export function parseReceiptText(rawText: string): ReceiptParseResult {
   );
 
   const declaredTotal = findDeclaredAmount(lines, TOTAL_LABEL);
-  const declaredSubtotal = findDeclaredSubtotal(lines);
   // Después de la propina solo vienen totales; una etiqueta mal leída no es un consumo.
   const tipIndex = lines.findIndex((line) => TIP_LABEL.test(normalizeSummaryLabel(line)));
+  const declaredSubtotal = findDeclaredSubtotal(lines, tipIndex);
   // Con una columna de cantidades legible, las letras sueltas antes de un
   // número de un dígito son restos del margen y no parte del nombre.
   const hasQuantityColumn = lines.some(
